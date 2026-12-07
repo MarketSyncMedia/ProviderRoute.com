@@ -39,6 +39,33 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
     })
   }
 
+  // A page that carries this attribute on any element lets the visitor shrink
+  // the floating button to a circle, so it stops covering that page's own form.
+  var SHRINK_SELECTOR = '[data-providerroute-shrink]'
+
+  var SHRINK_ARROW_ICON =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>'
+
+  // Shown in the circle when no button icon is configured.
+  var CIRCLE_FALLBACK_ICON =
+    '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.4 8.4 0 0 1-12.3 7.4L3 21l2.1-5.7A8.4 8.4 0 1 1 21 11.5z"/></svg>'
+
+  /**
+   * True once this tab has already loaded the widget on an earlier page, so the
+   * open delay is only sat through once per visit. Storage can be blocked by the
+   * browser, in which case every page keeps its delay.
+   */
+  function seenThisVisit(widgetId) {
+    try {
+      var key = 'pm-seen:' + widgetId
+      if (window.sessionStorage.getItem(key)) return true
+      window.sessionStorage.setItem(key, '1')
+    } catch (e) {
+      /* storage unavailable */
+    }
+    return false
+  }
+
   function generateUUID() {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
       return crypto.randomUUID()
@@ -288,6 +315,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         this.startFlow()
       } else {
         var delaySeconds = config.open_delay_enabled ? Number(config.open_delay_seconds) || 0 : 0
+        if (seenThisVisit(this.widgetId)) delaySeconds = 0
         if (delaySeconds > 0) {
           var self = this
           this._delayTimer = setTimeout(function () {
@@ -353,6 +381,11 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         // 4.5:1 even after brandTextColor is chosen to clear it exactly.
         // Font-size/weight alone give it a secondary look.
         '.pm-btn-sub{font-size:11px;font-weight:500;margin-top:1px;}',
+        '.pm-launcher{position:relative;}',
+        // The ::after grows the tappable area to 44px without growing the dot.
+        '.pm-shrink{position:absolute;top:-11px;right:-8px;width:26px;height:26px;display:flex;align-items:center;justify-content:center;padding:0;border-radius:50%;background:#fff;color:#334155;border:1px solid #cbd5e1;box-shadow:0 2px 6px rgba(0,0,0,0.2);cursor:pointer;}',
+        '.pm-shrink::after{content:"";position:absolute;top:-9px;right:-9px;bottom:-9px;left:-9px;}',
+        '.pm-btn-circle{justify-content:center;width:56px;height:56px;padding:0;border-radius:50%;}',
         // Only transform animates here, never opacity: opacity would fade
         // the button's colors toward the page background mid-animation,
         // so early frames could dip under 4.5:1 even though the resting
@@ -490,6 +523,16 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       var animation = config.button_animation
       btn.className = animation && animation !== 'none' ? 'pm-btn pm-btn-anim-' + animation : 'pm-btn'
 
+      // The choice lives only on this page: the next page load starts full size.
+      var canShrink = !!document.querySelector(SHRINK_SELECTOR)
+      var isCircle = canShrink && !!this._shrunk
+      var label = config.button_text || 'Find a Provider'
+      if (isCircle) {
+        btn.className += ' pm-btn-circle'
+        btn.setAttribute('aria-label', label)
+        btn.title = label
+      }
+
       var iconType = config.button_icon_type
       var iconValue = config.button_icon_value
       if (iconType === 'emoji' && iconValue) {
@@ -512,33 +555,64 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         iconImg.src = iconValue
         iconImg.alt = ''
         iconImg.onerror = function () {
-          iconWrap.style.display = 'none'
+          // The circle has no words, so it must never be left blank.
+          if (isCircle) iconWrap.innerHTML = CIRCLE_FALLBACK_ICON
+          else iconWrap.style.display = 'none'
         }
         iconWrap.appendChild(iconImg)
         btn.appendChild(iconWrap)
       }
 
-      var textWrap = document.createElement('span')
-      textWrap.className = 'pm-btn-text'
-      var titleEl = document.createElement('span')
-      titleEl.textContent = config.button_text || 'Find a Provider'
-      textWrap.appendChild(titleEl)
-      if (config.button_subtext) {
-        var subEl = document.createElement('span')
-        subEl.className = 'pm-btn-sub'
-        subEl.textContent = config.button_subtext
-        textWrap.appendChild(subEl)
+      if (!isCircle) {
+        var textWrap = document.createElement('span')
+        textWrap.className = 'pm-btn-text'
+        var titleEl = document.createElement('span')
+        titleEl.textContent = label
+        textWrap.appendChild(titleEl)
+        if (config.button_subtext) {
+          var subEl = document.createElement('span')
+          subEl.className = 'pm-btn-sub'
+          subEl.textContent = config.button_subtext
+          textWrap.appendChild(subEl)
+        }
+        btn.appendChild(textWrap)
+      } else if (!btn.firstChild) {
+        btn.innerHTML = CIRCLE_FALLBACK_ICON
       }
-      btn.appendChild(textWrap)
 
       btn.onclick = function () {
-        btn.remove()
+        self.removeFloatingButton()
         self.createChatContainer()
         self.trackEvent('widget_opened')
         self.startFlow()
       }
-      this.shadow.appendChild(btn)
+      if (!canShrink || isCircle) {
+        this.shadow.appendChild(btn)
+        return btn
+      }
+
+      var launcher = document.createElement('div')
+      launcher.className = 'pm-launcher'
+      var shrink = document.createElement('button')
+      shrink.type = 'button'
+      shrink.className = 'pm-shrink'
+      shrink.setAttribute('aria-label', 'Shrink button')
+      shrink.innerHTML = SHRINK_ARROW_ICON
+      shrink.onclick = function () {
+        self._shrunk = true
+        self.removeFloatingButton()
+        var circle = self.createFloatingButton()
+        if (circle) circle.focus()
+      }
+      launcher.appendChild(btn)
+      launcher.appendChild(shrink)
+      this.shadow.appendChild(launcher)
       return btn
+    },
+
+    removeFloatingButton: function () {
+      var el = this.shadow.querySelector('.pm-launcher') || this.shadow.querySelector('.pm-btn')
+      if (el) el.remove()
     },
 
     createChatContainer: function () {
@@ -2246,8 +2320,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       this._delayTimer = null
     }
     if (this.shadow.getElementById('pm-chat')) return
-    var btn = this.shadow.querySelector('.pm-btn')
-    if (btn) btn.remove()
+    this.removeFloatingButton()
     this.createChatContainer()
     this.trackEvent('widget_opened')
     this.startFlow()
@@ -2297,7 +2370,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
   // every flow method including ones added later.
   ;[
     'checkDomain', 'injectWidget', 'injectStyles', 'createFloatingButton',
-    'createChatContainer', 'resetState', 'addBubble', 'appendPrivacyNotice', 'startFlow', 'open',
+    'removeFloatingButton', 'createChatContainer', 'resetState', 'addBubble', 'appendPrivacyNotice', 'startFlow', 'open',
     'getQuestionSequence', 'findConstraint', 'renderQuestion', 'renderCaseTypes',
     'renderLocationSelect', 'renderProviderChoice', 'renderBinary', 'renderRange',
     'renderExact', 'handleAnswer', 'goBack', 'showZeroResults', 'showResults',
