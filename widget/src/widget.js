@@ -165,6 +165,35 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
     return out
   }
 
+  /** Marks an element as a heading without touching how it looks. */
+  function asHeading(node, level) {
+    node.setAttribute('role', 'heading')
+    node.setAttribute('aria-level', String(level))
+    return node
+  }
+
+  /**
+   * What a screen reader says for a button on a provider's card. The visible
+   * words come first, so people who speak commands can still say what they see;
+   * the provider's name sets it apart from the same button on every other card.
+   */
+  function cardButtonName(text, providerName) {
+    var words = text.replace(/^[^\p{L}\p{N}]+/u, '').replace(/[\s→]+$/, '')
+    return (words || text) + ', ' + providerName
+  }
+
+  /** Everything the Tab key can reach inside `root`, in order. */
+  function tabStops(root) {
+    return Array.from(root.querySelectorAll('a[href],button,input,select,[tabindex]')).filter(function (el) {
+      if (el.disabled || el.getAttribute('tabindex') === '-1') return false
+      for (var node = el; node && node !== root; node = node.parentElement) {
+        var style = window.getComputedStyle(node)
+        if (node.hidden || style.display === 'none' || style.visibility === 'hidden') return false
+      }
+      return true
+    })
+  }
+
   var widget = {
     widgetId: null,
     data: null,
@@ -479,13 +508,13 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         '.pm-book{background:' + primaryColor + ';color:' + brandTextColor + ';border:none;border-radius:8px;padding:8px 12px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;display:block;width:100%;box-sizing:border-box;text-align:center;font-family:inherit;}',
         '.pm-pills{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}',
         '.pm-cat-pill{background:#eff6ff;color:#1d4ed8;font-size:11px;padding:3px 10px;border-radius:999px;}',
-        '.pm-loc-pill{background:#f1f5f9;color:#64748b;font-size:11px;padding:2px 8px;border-radius:999px;border:0.5px solid #e2e8f0;white-space:nowrap;}',
+        '.pm-loc-pill{background:#f1f5f9;color:#475569;font-size:11px;padding:2px 8px;border-radius:999px;border:0.5px solid #e2e8f0;white-space:nowrap;}',
         '.pm-view-profile{font-size:11px;color:#64748b;text-decoration:none;margin-top:6px;display:inline-block;}',
         '.pm-actions{display:flex;flex-direction:column;gap:6px;flex-shrink:0;width:160px;}',
         '.pm-call{background:transparent;color:' + primaryColor + ';border:2px solid ' + primaryColor + ';border-radius:8px;padding:8px 12px;font-size:12px;font-weight:600;cursor:pointer;text-decoration:none;display:block;width:100%;box-sizing:border-box;text-align:center;font-family:inherit;}',
         '.pm-slide-panel{display:flex;flex-direction:column;gap:6px;width:160px;}',
-        '.pm-slide-label{font-size:9px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.06em;text-align:center;margin-bottom:2px;}',
-        '.pm-back-link{background:transparent;color:#94a3b8;border:none;font-size:10px;cursor:pointer;padding:3px 0;text-align:center;width:100%;font-family:inherit;}',
+        '.pm-slide-label{font-size:9px;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;text-align:center;margin-bottom:2px;}',
+        '.pm-back-link{background:transparent;color:#64748b;border:none;font-size:10px;cursor:pointer;padding:3px 0;text-align:center;width:100%;font-family:inherit;}',
         '.pm-find{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px;margin-bottom:6px;}',
         '.pm-find-title{font-size:14px;font-weight:700;color:#0f172a;line-height:1.35;margin-bottom:10px;}',
         '.pm-find-or{display:flex;align-items:center;gap:10px;margin:10px 0;font-size:12px;color:#64748b;}',
@@ -503,7 +532,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
           ';color:' +
           primaryColor +
           ';border-radius:10px;padding:10px 20px;font-size:14px;font-weight:600;cursor:pointer;font-family:inherit;}',
-        '.pm-disclaimer{font-size:11px;color:#94a3b8;text-align:center;padding:8px;border-top:1px solid #f1f5f9;margin-top:8px;}',
+        '.pm-disclaimer{font-size:11px;color:#64748b;text-align:center;padding:8px;border-top:1px solid #f1f5f9;margin-top:8px;}',
         '.pm-field-col{display:flex;flex-direction:column;gap:8px;}',
         // 100dvh keeps the bottom clear of a phone browser's toolbar; 100vh is the
         // fallback where it isn't supported.
@@ -622,6 +651,10 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       var chat = document.createElement('div')
       chat.className = 'pm-chat'
       chat.id = 'pm-chat'
+      this._hasHadFocus = false
+      chat.addEventListener('focusin', function () {
+        self._hasHadFocus = true
+      })
       if (isFloating) {
         // A floating panel over page content is a dialog, not part of the
         // page's normal reading order — say so, so a screen reader announces
@@ -636,6 +669,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       header.className = 'pm-header'
       var title = document.createElement('span')
       title.textContent = config.greeting_text || 'Find a Provider'
+      asHeading(title, 2)
       header.appendChild(title)
       function closeChat() {
         self.trackEvent('widget_closed')
@@ -659,6 +693,30 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         chat.addEventListener('keydown', function (e) {
           if (e.key === 'Escape') closeChat()
         })
+        // The dialog says it is modal, so Tab goes round inside it instead of
+        // slipping out to the page behind. Listens on the document because
+        // focus can briefly be nowhere, when the button just pressed is
+        // removed. Someone who has clicked into the page itself is left alone.
+        var onDocumentKeydown = function (e) {
+          if (!chat.isConnected) {
+            document.removeEventListener('keydown', onDocumentKeydown, true)
+            return
+          }
+          var current = self.shadow.activeElement
+          if (!current && document.activeElement && document.activeElement !== document.body) return
+          if (e.key === 'Escape' && !current) closeChat()
+          if (e.key !== 'Tab') return
+          var stops = tabStops(chat)
+          if (!stops.length) return
+          var wanted = e.shiftKey ? Node.DOCUMENT_POSITION_PRECEDING : Node.DOCUMENT_POSITION_FOLLOWING
+          var hasNext = current && stops.some(function (el) {
+            return current.compareDocumentPosition(el) & wanted
+          })
+          if (hasNext) return
+          e.preventDefault()
+          stops[e.shiftKey ? stops.length - 1 : 0].focus()
+        }
+        document.addEventListener('keydown', onDocumentKeydown, true)
       }
       var body = document.createElement('div')
       body.className = 'pm-body'
@@ -713,6 +771,18 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       bubble.textContent = text
       body.appendChild(bubble)
       body.scrollTop = body.scrollHeight
+      return bubble
+    },
+
+    // Each step replaces the button that was just pressed, which drops keyboard
+    // and screen reader users back at the top of the page. Put them on the new
+    // step instead. Never takes focus from anything that still has it, nor from
+    // the page when an inline widget first loads.
+    focusStep: function (node) {
+      if (!node || !this._hasHadFocus || this.shadow.activeElement) return
+      if (document.activeElement && document.activeElement !== document.body) return
+      node.setAttribute('tabindex', '-1')
+      node.focus({ preventScroll: true })
     },
 
     appendPrivacyNotice: function (container) {
@@ -824,7 +894,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         }
         body.appendChild(backBtn)
       }
-      this.addBubble(q.question_text, false)
+      var questionBubble = this.addBubble(q.question_text, false)
       if (q.subtext) {
         var sub = document.createElement('div')
         sub.className = 'pm-subtext'
@@ -862,6 +932,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       if (q.question_type !== 'entry') {
         body.scrollTop = body.scrollHeight
       }
+      this.focusStep(questionBubble)
     },
 
     renderCaseTypes: function (q) {
@@ -1285,7 +1356,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       }
       var card = el(opts.outside ? 'pm-recap pm-recap-outside' : 'pm-recap')
       var top = el('pm-recap-top')
-      var heading = el('pm-recap-heading')
+      var heading = asHeading(el('pm-recap-heading'), 3)
       heading.appendChild(el('pm-recap-title', opts.title))
       if (opts.place) heading.appendChild(el('pm-recap-title pm-recap-place', opts.place))
       top.appendChild(heading)
@@ -1342,7 +1413,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       if (rows.length) {
         var panel = el('div', 'pm-answers')
         var head = el('div', 'pm-answers-head')
-        head.appendChild(el('div', 'pm-answers-title', 'What you told us'))
+        head.appendChild(asHeading(el('div', 'pm-answers-title', 'What you told us'), 3))
         // Edit turns on a Return button beside each answer, so a patient can fix
         // one answer without starting the whole thing over. It is worded as a
         // return because that is what it does: it takes them back to that point
@@ -1442,6 +1513,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       btnWrap.appendChild(restartBtn)
       div.appendChild(btnWrap)
       body.appendChild(div)
+      this.focusStep(div.querySelector('[role="heading"]'))
     },
 
     showResults: function () {
@@ -1589,6 +1661,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         panel.className = 'pm-find'
         var findTitle = document.createElement('div')
         findTitle.className = 'pm-find-title'
+        asHeading(findTitle, 3)
         findTitle.textContent = 'Search our list of providers to see if yours treats this condition'
         panel.appendChild(findTitle)
         search = document.createElement('input')
@@ -1708,6 +1781,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       restartBtn.onclick = function() { self.trackEvent('start_over_clicked'); self.resetState(); self.startFlow(); }
       results.appendChild(restartBtn)
       body.appendChild(results)
+      this.focusStep(results.querySelector('[role="heading"]'))
       this.setupScrollDepthTracking(results, body, resultsShownAt)
     },
 
@@ -1925,6 +1999,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
 
       var name = document.createElement('div')
       name.className = 'pm-name'
+      asHeading(name, 4)
       name.textContent = provider.name
       info.appendChild(name)
 
@@ -2000,6 +2075,15 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       var defaultPanel = document.createElement('div')
       defaultPanel.style.cssText = 'display:flex;flex-direction:column;gap:6px;'
 
+      // Swapping panels hides the button just pressed, so focus moves along: to
+      // the first choice, or back to the button that opened the list.
+      function swapPanel(from, to, focusTarget) {
+        from.style.display = 'none'
+        to.style.display = 'flex'
+        var target = focusTarget || to.querySelector('a,button')
+        if (target) target.focus({ preventScroll: true })
+      }
+
       // --- APPOINTMENT REQUEST AND SELF-SCHEDULING BUTTONS ---
       // Two links, each per location and each following its own simple /
       // advanced mode. A button appears only where the provider has that link,
@@ -2034,8 +2118,10 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         var chooseSlide = document.createElement('div')
         chooseSlide.style.cssText = 'display:none;flex-direction:column;gap:6px;'
         var chooseLabel = document.createElement('div')
-        chooseLabel.style.cssText = 'font-size:10px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.06em;text-align:center;'
+        chooseLabel.style.cssText = 'font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;text-align:center;'
         chooseLabel.textContent = linkSlideHeader(kind.text, kind.words)
+        chooseSlide.setAttribute('role', 'group')
+        chooseSlide.setAttribute('aria-label', chooseLabel.textContent)
         chooseSlide.appendChild(chooseLabel)
         action.options.forEach(function (option) {
           var optionLoc = (self.data.locations || []).find(function (l) { return l.id === option.locationId })
@@ -2052,8 +2138,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         chooseBack.className = 'pm-back-link'
         chooseBack.textContent = '← back'
         chooseBack.onclick = function () {
-          chooseSlide.style.display = 'none'
-          defaultPanel.style.display = 'flex'
+          swapPanel(chooseSlide, defaultPanel, chooseTrigger)
         }
         chooseSlide.appendChild(chooseBack)
         linkSlides.push(chooseSlide)
@@ -2063,8 +2148,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
         chooseTrigger.textContent = linkButtonLabel(kind.text, kind.words, false)
         chooseTrigger.onclick = function () {
           self.trackEvent('booking_options_opened')
-          defaultPanel.style.display = 'none'
-          chooseSlide.style.display = 'flex'
+          swapPanel(defaultPanel, chooseSlide)
         }
         defaultPanel.appendChild(chooseTrigger)
       })
@@ -2104,8 +2188,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
             callTriggerFallback.textContent = '📞 Call Office'
             callTriggerFallback.onclick = function () {
               self.trackEvent('call_options_opened')
-              defaultPanel.style.display = 'none'
-              callSlide.style.display = 'flex'
+              swapPanel(defaultPanel, callSlide)
             }
             defaultPanel.appendChild(callTriggerFallback)
           }
@@ -2127,8 +2210,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
           callTrigger.textContent = '📞 Call Office'
           callTrigger.onclick = function () {
             self.trackEvent('call_options_opened')
-            defaultPanel.style.display = 'none'
-            callSlide.style.display = 'flex'
+            swapPanel(defaultPanel, callSlide)
           }
           defaultPanel.appendChild(callTrigger)
         }
@@ -2143,8 +2225,10 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       var callSlide = document.createElement('div')
       callSlide.style.cssText = 'display:none;flex-direction:column;gap:6px;'
       var callLabel = document.createElement('div')
-      callLabel.style.cssText = 'font-size:10px;color:#94a3b8;text-transform:uppercase;letter-spacing:0.06em;text-align:center;'
+      callLabel.style.cssText = 'font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:0.06em;text-align:center;'
       callLabel.textContent = 'Call...'
+      callSlide.setAttribute('role', 'group')
+      callSlide.setAttribute('aria-label', callLabel.textContent)
       callSlide.appendChild(callLabel)
       phoneLocsWithNumbers.forEach(function (pl) {
         var loc = (self.data.locations || []).find(function (l) { return l.id === pl.location_id })
@@ -2162,8 +2246,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       callBack.className = 'pm-back-link'
       callBack.textContent = '← back'
       callBack.onclick = function () {
-        callSlide.style.display = 'none'
-        defaultPanel.style.display = 'flex'
+        swapPanel(callSlide, defaultPanel, defaultPanel.querySelector('button.pm-call'))
       }
       callSlide.appendChild(callBack)
       actionsArea.appendChild(callSlide)
@@ -2185,6 +2268,10 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
       if (defaultPanel.children.length > 0 || linkSlides.length > 0 || phoneLocsWithNumbers.length > 1) {
         card.appendChild(actionsArea)
       }
+
+      card.querySelectorAll('a,button').forEach(function (control) {
+        control.setAttribute('aria-label', cardButtonName(control.textContent, provider.name))
+      })
 
       return card
     },
@@ -2370,7 +2457,7 @@ import { liveProviderLocations, withSharedValues } from './providerLocations'
   // every flow method including ones added later.
   ;[
     'checkDomain', 'injectWidget', 'injectStyles', 'createFloatingButton',
-    'removeFloatingButton', 'createChatContainer', 'resetState', 'addBubble', 'appendPrivacyNotice', 'startFlow', 'open',
+    'removeFloatingButton', 'createChatContainer', 'resetState', 'addBubble', 'focusStep', 'appendPrivacyNotice', 'startFlow', 'open',
     'getQuestionSequence', 'findConstraint', 'renderQuestion', 'renderCaseTypes',
     'renderLocationSelect', 'renderProviderChoice', 'renderBinary', 'renderRange',
     'renderExact', 'handleAnswer', 'goBack', 'showZeroResults', 'showResults',
